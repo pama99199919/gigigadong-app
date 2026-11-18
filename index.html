@@ -611,6 +611,13 @@
   .wk-done{display:inline-flex;align-items:center;gap:3px;margin:0 2px 0 6px;font-size:11.5px;font-weight:600;color:var(--ink-soft);cursor:pointer;white-space:nowrap;vertical-align:middle;}
   .wk-done input{margin:0;cursor:pointer;}
   #record-week-note a[data-wkundo]{margin-left:3px;font-size:12px;}
+  .pw-overlay{position:fixed;inset:0;z-index:9999;background:rgba(20,24,32,.55);display:none;align-items:center;justify-content:center;padding:16px;}
+  .pw-box{width:100%;max-width:380px;background:var(--card);border-radius:12px;padding:22px 22px 18px;box-shadow:0 12px 40px rgba(0,0,0,.25);}
+  .pw-box h3{margin:0 0 6px;font-size:17px;}
+  .pw-desc{font-size:12.5px;color:var(--ink-soft);margin-bottom:12px;line-height:1.5;}
+  .pw-desc.warn{color:var(--amber-ink);background:var(--amber-bg);padding:8px 10px;border-radius:8px;}
+  .pw-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:6px;}
+  .pw-temp-value{font-family:ui-monospace,Consolas,monospace;font-size:22px;font-weight:700;letter-spacing:2px;text-align:center;background:var(--off-white);border:1px dashed var(--line);border-radius:8px;padding:12px;margin:4px 0 12px;user-select:all;}
   #record-week-note{display:none;margin:0 0 10px;padding:9px 12px;border:1px solid #cfe0ff;background:#f1f6ff;border-radius:6px;font-size:12.5px;color:var(--ink);line-height:1.6;}
 
   @media (max-width:880px){
@@ -683,6 +690,34 @@
   </div>
 </div>
 
+<!-- ===================== 비밀번호 변경 / 임시 비밀번호 ===================== -->
+<div id="pw-modal" class="pw-overlay">
+  <div class="pw-box">
+    <h3 id="pw-title">비밀번호 변경</h3>
+    <div class="pw-desc" id="pw-desc"></div>
+    <div id="pw-error"></div>
+    <div class="field" id="pw-cur-wrap"><label>현재 비밀번호</label><input type="password" id="pw-cur" autocomplete="current-password"></div>
+    <div class="field"><label>새 비밀번호</label><input type="password" id="pw-new" autocomplete="new-password"></div>
+    <div class="field"><label>새 비밀번호 확인</label><input type="password" id="pw-new2" autocomplete="new-password"></div>
+    <div class="pw-actions">
+      <button type="button" class="btn" id="pw-cancel">취소</button>
+      <button type="button" class="btn btn-primary" id="pw-save">변경</button>
+    </div>
+  </div>
+</div>
+<div id="pw-temp-modal" class="pw-overlay">
+  <div class="pw-box">
+    <h3>임시 비밀번호가 발급되었습니다</h3>
+    <div class="pw-desc" id="pw-temp-desc"></div>
+    <div class="pw-temp-value" id="pw-temp-value"></div>
+    <div class="pw-desc warn">이 창을 닫으면 임시 비밀번호를 다시 볼 수 없습니다. 사용자에게 전달해주세요. 사용자는 이 비밀번호로 로그인한 뒤 새 비밀번호를 설정해야 합니다.</div>
+    <div class="pw-actions">
+      <button type="button" class="btn" id="pw-temp-copy">복사</button>
+      <button type="button" class="btn btn-primary" id="pw-temp-close">확인</button>
+    </div>
+  </div>
+</div>
+
 <!-- ===================== APP ===================== -->
 <div id="app-screen">
   <div class="app-wrap">
@@ -690,6 +725,7 @@
       <span class="mode-badge" id="mode-badge"></span>
       <button class="link-btn" id="reconnect-btn" style="display:none;">🔄 다시 연결 시도</button>
       <span class="who">👤 <b id="current-user-label"></b>님</span>
+      <button class="btn" id="pw-change-btn">🔑 비밀번호 변경</button>
       <button class="btn btn-danger" id="logout-btn">로그아웃</button>
     </div>
 
@@ -811,11 +847,12 @@
         </div>
       </div>
 
-      <!-- ---------- 계정 권한 관리 (ccs 전용) ---------- -->
+      <!-- ---------- 계정 권한 관리 (관리자 전용) ---------- -->
       <div class="tab-panel" id="panel-accounts">
         <div class="export-note">
           새로 만든 계정은 기본적으로 <b>보기 전용</b>(기록 열람만 가능, 작성/수정/삭제 불가)으로 시작합니다.
           여기서 편집 권한을 켜주면 해당 계정도 기록을 작성/수정할 수 있습니다.
+          관리자 계정 지정/해제는 마스터관리자(master) 계정에서만 할 수 있으며, master 계정의 관리자 권한은 누구도 바꿀 수 없습니다.
         </div>
         <div class="table-scroll" style="overflow:visible;">
           <table class="plain">
@@ -997,10 +1034,28 @@ function deviceTypeRank(device){
 
 const APPROVER_CODES = ['ccs']; // 승인자: 최창식 (계정 권한 관리 화면에서는 바꿀 수 없게 고정해둔다)
 
-// 계정 권한(전체 편집/보기전용)을 관리할 수 있는 관리자 계정 목록.
-// ccs(최창식)와 master 두 계정 모두 "계정 권한 관리" 탭에 접근할 수 있고,
-// 항상 편집 가능(editor) 상태로 취급되어 스스로를 보기 전용으로 잠글 수 없다.
-const ADMIN_CODES = ['ccs','master'];
+// 계정 권한(전체 편집/보기전용)을 관리할 수 있는 "관리자 계정".
+// - master(마스터관리자): 항상 관리자. 어느 계정에서도 이 권한을 바꿀 수 없다(고정).
+// - 그 외 계정: master가 "계정 권한 관리" 탭에서 관리자 권한을 지정/해제한다.
+//   저장 위치는 각 계정 객체의 admin(true/false) 필드이며, 이 필드가 아직 없는 계정은
+//   예전과 동일하게 LEGACY_ADMIN_CODES(ccs)만 관리자로 취급한다(기존 사용자 보호).
+// 관리자 계정은 "계정 권한 관리" 탭에 접근할 수 있고, 항상 편집 가능(editor) 상태로
+// 취급되어 스스로를 보기 전용으로 잠글 수 없다.
+const MASTER_CODE = 'master';
+const LEGACY_ADMIN_CODES = ['ccs'];
+let ADMIN_FLAGS = {};   // loadUsers()가 users 목록의 admin 필드로 채운다 { 아이디: true/false }
+function isAdminUser(code){
+  if(!code) return false;
+  if(code === MASTER_CODE) return true;
+  if(Object.prototype.hasOwnProperty.call(ADMIN_FLAGS, code)) return !!ADMIN_FLAGS[code];
+  return LEGACY_ADMIN_CODES.includes(code);
+}
+function adminCodesNow(){
+  const set = new Set([MASTER_CODE]);
+  LEGACY_ADMIN_CODES.forEach(c=>{ if(isAdminUser(c)) set.add(c); });
+  Object.keys(ADMIN_FLAGS).forEach(c=>{ if(ADMIN_FLAGS[c]) set.add(c); });
+  return [...set];
+}
 
 // [예전 방식] 작업자/확인자/담당자 서명 권한을 코드 안 배열(WORKER_CODES 등)에
 // 아이디를 직접 넣어 하드코딩했었다. 지금은 "계정 권한 관리" 탭에서 계정별로
@@ -1053,8 +1108,10 @@ const USER_NAMES = {
 let USER_NAME_OVERRIDES = {};
 function applyUserNameOverrides(list){
   USER_NAME_OVERRIDES = {};
+  ADMIN_FLAGS = {};
   (list||[]).forEach(u=>{
     if(u && u.username && u.name){ USER_NAME_OVERRIDES[u.username] = u.name; }
+    if(u && u.username && typeof u.admin === 'boolean'){ ADMIN_FLAGS[u.username] = u.admin; }
   });
 }
 function displayName(code){
@@ -1629,7 +1686,7 @@ function sheetHasData(data){
      (아래 signup 처리부 참고). 기존에 role 필드 없이 저장돼 있던 계정은
      그동안 실제 사용하던 계정들이라 그대로 편집 가능(editor) 상태로
      취급한다("기존 계정에는 영향 없음").
-   - 편집 권한(role: 'editor')으로 바꿔주는 것은 관리자 계정(ADMIN_CODES: ccs,
+   - 편집 권한(role: 'editor')으로 바꿔주는 것은 관리자 계정(master + master가 지정한 계정,
      master)만 "계정 권한 관리" 탭에서 할 수 있다.
 ============================================================ */
 let currentUserRole = 'editor'; // 'editor' | 'viewer' — 로그인 시 establishSession()에서 채워짐
@@ -1640,8 +1697,8 @@ async function establishSession(){
   const found = users.find(u=>u.username===currentUser);
   // role 필드가 아예 없는 예전 계정은 editor(편집 가능)로 간주 — 기존 사용자 보호.
   const role = found && found.role === 'viewer' ? 'viewer' : 'editor';
-  // 관리자 계정(ccs, master)은 스스로를 보기 전용으로 잠글 수 없도록 항상 editor.
-  currentUserRole = ADMIN_CODES.includes(currentUser) ? 'editor' : role;
+  // 관리자 계정(master + master가 지정한 계정)은 스스로를 보기 전용으로 잠글 수 없도록 항상 editor.
+  currentUserRole = isAdminUser(currentUser) ? 'editor' : role;
   isReadOnly = (currentUserRole === 'viewer');
 
   // signRoles 필드가 아직 없는 계정은 예전 하드코딩 배열과 동일했던 기본값을 쓴다.
@@ -1659,7 +1716,7 @@ function updateReadOnlyUI(){
   if(banner){
     if(isReadOnly){
       banner.style.display = 'block';
-      const adminNames = ADMIN_CODES.map(displayName).join('/');
+      const adminNames = adminCodesNow().map(displayName).join('/');
       banner.textContent = `👁 보기 전용 계정입니다. 기록을 작성/수정하려면 관리자(${adminNames})에게 편집 권한을 요청하세요.`;
     } else {
       banner.style.display = 'none';
@@ -1671,7 +1728,7 @@ function updateReadOnlyUI(){
   if(saveBtn) saveBtn.disabled = isReadOnly;
 
   const accountsTabBtn = document.getElementById('tab-accounts-btn');
-  if(accountsTabBtn) accountsTabBtn.style.display = ADMIN_CODES.includes(currentUser) ? '' : 'none';
+  if(accountsTabBtn) accountsTabBtn.style.display = isAdminUser(currentUser) ? '' : 'none';
 }
 
 function isEditBlocked(){
@@ -1746,6 +1803,10 @@ document.getElementById('login-form').addEventListener('submit', async (e)=>{
   }
 
   if(signupMode){
+    if(password.length < MIN_PW_LEN){
+      showLoginError(`비밀번호는 ${MIN_PW_LEN}자 이상으로 입력하세요.`);
+      return;
+    }
     if(users.some(u=>u.username===username)){
       showLoginError('이미 존재하는 아이디입니다.');
       return;
@@ -1874,6 +1935,7 @@ async function enterApp(){
   // 바로 보이도록 한다 — 대부분의 사용자는 로그인 후 기존 기록을 먼저 확인하려는
   // 경우가 많기 때문.
   switchTab('list');
+  checkForcedPwChange();   // 관리자가 비밀번호를 초기화한 계정이면 새 비밀번호 설정 창을 띄운다
 }
 
 function locationForDevice(device){
@@ -2144,7 +2206,7 @@ function showOnlyTab(name){
 }
 function switchTab(name){
   // 관리자가 아닌 계정은 어떤 경로로도 계정 권한 관리 탭을 열 수 없다
-  if(name==='accounts' && !ADMIN_CODES.includes(currentUser)) name = 'list';
+  if(name==='accounts' && !isAdminUser(currentUser)) name = 'list';
   showOnlyTab(name);
   if(name==='list'){ refreshRecordList(); if(typeof pcEnsureThisWeek==='function') pcEnsureThisWeek(); }
   if(name==='accounts') renderAccountsPanel();
@@ -2167,11 +2229,11 @@ document.querySelectorAll('.tab').forEach(t=>{
 });
 
 /* ============================================================
-   계정 권한 관리 (관리자 전용 탭: ADMIN_CODES = ccs, master)
+   계정 권한 관리 (관리자 전용 탭: master + master가 지정한 관리자 계정)
    - 새로 가입한 계정은 role:'viewer'(보기 전용)로 시작하고, 여기서
      관리자가 "편집 허용" 버튼을 눌러야 role:'editor'로 바뀌어 기록을
      작성/수정할 수 있게 된다.
-   - ccs/master 같은 관리자 계정은 establishSession()에서 항상 editor로
+   - 관리자 계정은 establishSession()에서 항상 editor로
      강제 처리되므로(스스로를 잠글 수 없게), 목록에서는 권한을 바꿀 수
      없는 "관리자" 항목으로 고정 표시한다.
    - 저장 직전에 항상 최신 목록을 다시 읽어와, 그 사이 다른 사람이 새
@@ -2181,8 +2243,8 @@ document.querySelectorAll('.tab').forEach(t=>{
 async function renderAccountsPanel(){
   const tbody = document.getElementById('accounts-table-body');
   if(!tbody) return;
-  if(!ADMIN_CODES.includes(currentUser)){
-    tbody.innerHTML = `<tr><td colspan="5" class="empty-note">관리자(${ADMIN_CODES.map(displayName).join('/')}) 계정만 볼 수 있습니다.</td></tr>`;
+  if(!isAdminUser(currentUser)){
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-note">관리자(${adminCodesNow().map(displayName).join('/')}) 계정만 볼 수 있습니다.</td></tr>`;
     return;
   }
   const users = await loadUsers();
@@ -2191,9 +2253,10 @@ async function renderAccountsPanel(){
     return;
   }
   const ROLE_LABELS = { worker:'작업자', checker:'확인자', manager:'담당자' };
+  const canGrantAdmin = (currentUser === MASTER_CODE);   // 관리자 지정/해제는 master만 가능
 
   tbody.innerHTML = users.map(u=>{
-    const isAdmin = ADMIN_CODES.includes(u.username);
+    const isAdmin = isAdminUser(u.username);
     const isEditor = isAdmin || u.role !== 'viewer';
     const isSelf = u.username === currentUser;
     const signRoles = u.signRoles || defaultSignRolesFor(u.username);
@@ -2236,6 +2299,14 @@ async function renderAccountsPanel(){
                 ? `<span class="empty-note">관리자 계정</span>`
                 : `<button type="button" class="mini-btn" data-toggle-role="${escapeHtml(u.username)}" data-next-role="${isEditor ? 'viewer' : 'editor'}">${isEditor ? '보기 전용으로 전환' : '편집 허용'}</button>`
               }
+              ${(canGrantAdmin && u.username !== MASTER_CODE)
+                ? `<button type="button" class="mini-btn" data-toggle-admin="${escapeHtml(u.username)}" data-next-admin="${isAdmin ? '0' : '1'}">${isAdmin ? '관리자 해제' : '관리자 지정'}</button>`
+                : ''
+              }
+              ${(u.username !== MASTER_CODE && (!isAdmin || currentUser === MASTER_CODE))
+                ? `<button type="button" class="mini-btn" data-reset-pw="${escapeHtml(u.username)}">🔑 비밀번호 초기화</button>`
+                : ''
+              }
               <button type="button" class="mini-btn del" data-delete-user="${escapeHtml(u.username)}" data-is-admin="${isAdmin ? '1' : '0'}">🗑️ 삭제</button>
             `
           }
@@ -2252,18 +2323,50 @@ async function renderAccountsPanel(){
     });
   });
 
+  // 비밀번호 초기화: 임시 비밀번호를 자동 생성해 한 번만 보여준다.
+  tbody.querySelectorAll('[data-reset-pw]').forEach(btn=>{
+    btn.addEventListener('click', async ()=>{
+      const username = btn.dataset.resetPw;
+      if(!confirm(`${username}(${displayName(username)}) 계정의 비밀번호를 초기화할까요?\n기존 비밀번호는 바로 사용할 수 없게 되고, 임시 비밀번호가 발급됩니다.`)) return;
+      btn.disabled = true;
+      const temp = await resetUserPassword(username);
+      btn.disabled = false;
+      if(!temp){ toast('비밀번호를 초기화하지 못했습니다.', true); return; }
+      showTempPassword(username, temp);
+    });
+  });
+
+  // 관리자 지정/해제 (master 전용). master 계정 자체는 버튼이 만들어지지 않고,
+  // setUserAdmin()에서도 한 번 더 막는다.
+  tbody.querySelectorAll('[data-toggle-admin]').forEach(btn=>{
+    btn.addEventListener('click', async ()=>{
+      const username = btn.dataset.toggleAdmin;
+      const makeAdmin = btn.dataset.nextAdmin === '1';
+      const msg = makeAdmin
+        ? `${username}(${displayName(username)}) 계정에 관리자 권한을 부여할까요?\n이 계정은 "계정 권한 관리" 탭에서 다른 계정의 권한을 보고 수정할 수 있게 됩니다.`
+        : `${username}(${displayName(username)}) 계정의 관리자 권한을 해제할까요?\n이 계정은 더 이상 "계정 권한 관리" 탭을 볼 수 없습니다.`;
+      if(!confirm(msg)) return;
+      btn.disabled = true;
+      const ok = await setUserAdmin(username, makeAdmin);
+      if(ok) toast(makeAdmin ? `${username}님에게 관리자 권한을 부여했습니다.` : `${username}님의 관리자 권한을 해제했습니다.`);
+      else toast('관리자 권한을 변경하지 못했습니다.', true);
+      renderAccountsPanel();
+    });
+  });
+
   // 계정 삭제. 본인 계정은 목록에 삭제 버튼 자체가 안 뜨도록 위에서 이미 막아뒀다
   // (로그인 중에 스스로를 지워 즉시 로그아웃 상태가 되는 걸 방지).
   // ccs/master 같은 관리자 계정도 삭제는 가능하지만(둘 중 한 명이 실수/테스트 계정을
   // 정리하려는 경우 등), 그 계정 아이디로 다시 가입하면 언제든 admin 권한이 자동으로
-  // 복구되므로(ADMIN_CODES가 코드에 고정돼 있음) "완전히 못 쓰게 되는" 위험은 없다.
+  // 복구되므로(master/ccs는 코드에 고정돼 있음) "완전히 못 쓰게 되는" 위험은 없다.
   // 그래도 실수 방지를 위해 관리자 계정은 확인 문구를 다르게 보여준다.
   tbody.querySelectorAll('[data-delete-user]').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
       const username = btn.dataset.deleteUser;
       const isAdminTarget = btn.dataset.isAdmin === '1';
+      const restorable = (username === MASTER_CODE || LEGACY_ADMIN_CODES.includes(username));
       const msg = isAdminTarget
-        ? `⚠ ${username}(${displayName(username)})은 관리자 계정입니다. 삭제하면 이 계정으로 로그인할 수 없게 됩니다(단, 같은 아이디로 다시 가입하면 관리자 권한은 자동으로 복구됩니다). 정말 삭제하시겠습니까?`
+        ? `⚠ ${username}(${displayName(username)})은 관리자 계정입니다. 삭제하면 이 계정으로 로그인할 수 없게 됩니다${restorable ? '(단, 같은 아이디로 다시 가입하면 관리자 권한은 자동으로 복구됩니다)' : ''}. 정말 삭제하시겠습니까?`
         : `${username}(${displayName(username)}) 계정을 삭제하시겠습니까? 이 작업은 되돌릴 수 없으며, 해당 계정은 더 이상 로그인할 수 없게 됩니다.`;
       if(!confirm(msg)) return;
       btn.disabled = true;
@@ -2356,6 +2459,20 @@ async function setUserName(username, name){
   applyUserNameOverrides(latest); // saveUsers는 캐시를 갱신하지 않으므로 저장 직후 바로 반영되게 직접 갱신
 }
 
+// 관리자 권한 지정/해제. master 계정으로 로그인한 경우에만 동작하고,
+// master 계정 자신의 관리자 권한은 어떤 경우에도 바꿀 수 없다.
+async function setUserAdmin(username, makeAdmin){
+  if(currentUser !== MASTER_CODE) return false;
+  if(username === MASTER_CODE) return false;
+  const latest = await loadUsers();
+  const u = latest.find(x=>x.username===username);
+  if(!u) return false;
+  u.admin = !!makeAdmin;
+  await saveUsers(latest);
+  applyUserNameOverrides(latest);   // saveUsers는 캐시를 갱신하지 않으므로 바로 반영되게 직접 갱신
+  return true;
+}
+
 async function setUserRole(username, role){
   // sheet-index와 마찬가지로, 쓰기 직전에 최신 목록을 다시 읽어와 그 사이의
   // 다른 변경(새 계정 가입 등)을 덮어쓰지 않게 한다.
@@ -2374,6 +2491,122 @@ async function deleteUserAccount(username){
   if(filtered.length === latest.length) return; // 이미 없는 계정
   await saveUsers(filtered);
 }
+
+/* ============================================================
+   비밀번호 변경 / 초기화
+   - 본인 변경: 상단 "비밀번호 변경" 버튼 (현재 비밀번호 확인 후 변경)
+   - 관리자 초기화: "계정 권한 관리" 탭에서 임시 비밀번호를 자동 생성.
+     그 계정은 임시 비밀번호로 로그인한 직후 새 비밀번호를 정해야 한다
+     (users 목록의 mustChangePw 필드가 true인 동안 앱을 쓸 수 없다).
+   - 초기화 대상: 관리자는 일반 계정만, 다른 관리자 계정은 master만 가능하고
+     master 계정과 본인 계정은 초기화할 수 없다(본인은 "비밀번호 변경" 사용).
+============================================================ */
+const MIN_PW_LEN = 4;
+let pwForced = false;
+
+function pwShowError(msg){
+  const slot = document.getElementById('pw-error');
+  slot.innerHTML = msg ? `<div class="login-error">${escapeHtml(msg)}</div>` : '';
+}
+function openPwModal(forced){
+  pwForced = !!forced;
+  document.getElementById('pw-title').textContent = forced ? '새 비밀번호를 설정하세요' : '비밀번호 변경';
+  document.getElementById('pw-desc').textContent = forced
+    ? '관리자가 비밀번호를 초기화했습니다. 새 비밀번호를 정해야 계속 사용할 수 있습니다.'
+    : `새 비밀번호는 ${MIN_PW_LEN}자 이상으로 입력하세요.`;
+  document.getElementById('pw-cur-wrap').style.display = forced ? 'none' : '';
+  document.getElementById('pw-cancel').textContent = forced ? '로그아웃' : '취소';
+  ['pw-cur','pw-new','pw-new2'].forEach(id=>{ document.getElementById(id).value = ''; });
+  pwShowError('');
+  document.getElementById('pw-modal').style.display = 'flex';
+  setTimeout(()=> document.getElementById(forced ? 'pw-new' : 'pw-cur').focus(), 0);
+}
+function closePwModal(){ document.getElementById('pw-modal').style.display = 'none'; }
+
+async function savePwChange(){
+  const cur = document.getElementById('pw-cur').value;
+  const n1 = document.getElementById('pw-new').value;
+  const n2 = document.getElementById('pw-new2').value;
+  if(!pwForced && !cur){ pwShowError('현재 비밀번호를 입력하세요.'); return; }
+  if(n1.length < MIN_PW_LEN){ pwShowError(`새 비밀번호는 ${MIN_PW_LEN}자 이상이어야 합니다.`); return; }
+  if(n1 !== n2){ pwShowError('새 비밀번호와 확인 값이 서로 다릅니다.'); return; }
+  const saveBtn = document.getElementById('pw-save');
+  saveBtn.disabled = true;
+  try{
+    const users = await loadUsers(true);   // 저장 직전에 최신 목록을 다시 읽는다
+    const u = users.find(x=>x.username===currentUser);
+    if(!u){ pwShowError('계정을 찾을 수 없습니다. 다시 로그인해주세요.'); return; }
+    if(!pwForced && u.password !== cur){ pwShowError('현재 비밀번호가 올바르지 않습니다.'); return; }
+    if(u.password === n1){ pwShowError('현재 비밀번호와 다른 비밀번호를 입력하세요.'); return; }
+    u.password = n1;
+    delete u.mustChangePw;
+    await saveUsers(users);
+    closePwModal();
+    toast('비밀번호를 변경했습니다.');
+  }catch(e){
+    console.error(e);
+    pwShowError('저장하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해주세요.');
+  }finally{
+    saveBtn.disabled = false;
+  }
+}
+
+// 로그인 직후: 관리자가 비밀번호를 초기화한 계정이면 새 비밀번호를 정할 때까지 막는다.
+async function checkForcedPwChange(){
+  try{
+    const users = await loadUsers();
+    const u = users.find(x=>x.username===currentUser);
+    if(u && u.mustChangePw) openPwModal(true);
+  }catch(e){ console.error(e); }
+}
+
+function generateTempPassword(){
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';   // 헷갈리는 글자(0/O, 1/l/I) 제외
+  const arr = new Uint32Array(8);
+  (window.crypto || window.msCrypto).getRandomValues(arr);
+  return Array.from(arr, n => chars[n % chars.length]).join('');
+}
+
+async function resetUserPassword(username){
+  if(!isAdminUser(currentUser)) return null;
+  if(username === currentUser || username === MASTER_CODE) return null;
+  if(isAdminUser(username) && currentUser !== MASTER_CODE) return null;   // 다른 관리자는 master만 초기화 가능
+  try{
+    const latest = await loadUsers(true);
+    const u = latest.find(x=>x.username===username);
+    if(!u) return null;
+    const temp = generateTempPassword();
+    u.password = temp;
+    u.mustChangePw = true;
+    await saveUsers(latest);
+    return temp;
+  }catch(e){ console.error(e); return null; }
+}
+
+function showTempPassword(username, temp){
+  document.getElementById('pw-temp-desc').textContent = `${username}(${displayName(username)}) 계정의 임시 비밀번호입니다.`;
+  document.getElementById('pw-temp-value').textContent = temp;
+  document.getElementById('pw-temp-modal').style.display = 'flex';
+}
+
+document.getElementById('pw-change-btn').addEventListener('click', ()=> openPwModal(false));
+document.getElementById('pw-save').addEventListener('click', savePwChange);
+document.getElementById('pw-cancel').addEventListener('click', ()=>{
+  if(pwForced){ closePwModal(); document.getElementById('logout-btn').click(); return; }
+  closePwModal();
+});
+['pw-cur','pw-new','pw-new2'].forEach(id=>{
+  document.getElementById(id).addEventListener('keydown', (e)=>{ if(e.key === 'Enter'){ e.preventDefault(); savePwChange(); } });
+});
+document.getElementById('pw-temp-close').addEventListener('click', ()=>{
+  document.getElementById('pw-temp-modal').style.display = 'none';
+  document.getElementById('pw-temp-value').textContent = '';
+});
+document.getElementById('pw-temp-copy').addEventListener('click', async ()=>{
+  const v = document.getElementById('pw-temp-value').textContent;
+  try{ await navigator.clipboard.writeText(v); toast('복사했습니다.'); }
+  catch(e){ toast('복사하지 못했습니다. 직접 선택해서 복사하세요.', true); }
+});
 
 function escapeHtml(str){
   return String(str||'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
