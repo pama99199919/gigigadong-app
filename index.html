@@ -1067,7 +1067,7 @@ const LEGACY_DEFAULT_SIGN_ROLES = {
   'khd4323':   { worker:true, checker:true, manager:true,  approver:false },
   'leel119':   { worker:true, checker:true, manager:true,  approver:false },
   'ccs':       { worker:true, checker:true, manager:true,  approver:true  },
-  'master':    { worker:true, checker:true, manager:true,  approver:false },
+  'master':    { worker:true, checker:true, manager:true,  approver:true  },
 };
 function defaultSignRolesFor(username){
   return LEGACY_DEFAULT_SIGN_ROLES[username] || { worker:false, checker:false, manager:false, approver:false };
@@ -1075,6 +1075,8 @@ function defaultSignRolesFor(username){
 // 저장된 signRoles에 approver 항목이 아직 없으면(승인자 설정 기능이 생기기 전에 저장된 계정)
 // 기본값을 따른다. 그래서 ccs는 관리자가 따로 바꾸기 전까지 계속 승인자로 남는다.
 function resolveSignRoles(username, stored){
+  // master(마스터관리자)는 저장된 값과 상관없이 항상 모든 서명 권한을 가진다(누구도 수정 불가).
+  if(username === MASTER_CODE) return { worker:true, checker:true, manager:true, approver:true };
   const def = defaultSignRolesFor(username);
   const base = stored || def;
   return {
@@ -2266,6 +2268,7 @@ async function renderAccountsPanel(){
     const isEditor = isAdmin || u.role !== 'viewer';
     const isSelf = u.username === currentUser;
     const signRoles = resolveSignRoles(u.username, u.signRoles);
+    const isMasterRow = (u.username === MASTER_CODE);   // master의 서명 권한은 항상 전체이고 수정할 수 없다
     const activeChips = ['worker','checker','manager','approver'].filter(k=>signRoles[k]);
     const chipsHtml = activeChips.length
       ? activeChips.map(k=>`<span class="role-chip">${ROLE_LABELS[k]}</span>`).join('')
@@ -2287,11 +2290,13 @@ async function renderAccountsPanel(){
               <span class="arrow">▾</span>
             </button>
             <div class="role-dd-panel" data-role-panel="${escapeHtml(u.username)}" style="display:none;">
-              <label class="opt"><input type="checkbox" data-role-checkbox="worker" ${signRoles.worker?'checked':''}> 작업자</label>
-              <label class="opt"><input type="checkbox" data-role-checkbox="checker" ${signRoles.checker?'checked':''}> 확인자</label>
-              <label class="opt"><input type="checkbox" data-role-checkbox="manager" ${signRoles.manager?'checked':''}> 담당자</label>
-              <label class="opt"><input type="checkbox" data-role-checkbox="approver" ${signRoles.approver?'checked':''}> 승인자</label>
-              <div class="apply-row"><button type="button" data-role-apply="${escapeHtml(u.username)}">적용</button></div>
+              <label class="opt"><input type="checkbox" data-role-checkbox="worker" ${signRoles.worker?'checked':''}${isMasterRow?' disabled':''}> 작업자</label>
+              <label class="opt"><input type="checkbox" data-role-checkbox="checker" ${signRoles.checker?'checked':''}${isMasterRow?' disabled':''}> 확인자</label>
+              <label class="opt"><input type="checkbox" data-role-checkbox="manager" ${signRoles.manager?'checked':''}${isMasterRow?' disabled':''}> 담당자</label>
+              <label class="opt"><input type="checkbox" data-role-checkbox="approver" ${signRoles.approver?'checked':''}${isMasterRow?' disabled':''}> 승인자</label>
+              ${isMasterRow
+                ? `<div class="sep"></div><div class="empty-note" style="padding:4px 2px;">마스터관리자는 모든 권한이 고정되어 있어 수정할 수 없습니다.</div>`
+                : `<div class="apply-row"><button type="button" data-role-apply="${escapeHtml(u.username)}">적용</button></div>`}
             </div>
           </div>
         </td>
@@ -2311,7 +2316,10 @@ async function renderAccountsPanel(){
                 ? `<button type="button" class="mini-btn" data-reset-pw="${escapeHtml(u.username)}">🔑 비밀번호 초기화</button>`
                 : ''
               }
-              <button type="button" class="mini-btn del" data-delete-user="${escapeHtml(u.username)}" data-is-admin="${isAdmin ? '1' : '0'}">🗑️ 삭제</button>
+              ${u.username !== MASTER_CODE
+                ? `<button type="button" class="mini-btn del" data-delete-user="${escapeHtml(u.username)}" data-is-admin="${isAdmin ? '1' : '0'}">🗑️ 삭제</button>`
+                : ''
+              }
             `
           }
         </td>
@@ -2445,6 +2453,7 @@ document.addEventListener('click', ()=>{
 });
 
 async function setUserSignRoles(username, roles){
+  if(username === MASTER_CODE) return;   // master의 서명 권한은 어느 계정에서도 수정할 수 없다
   const latest = await loadUsers();
   const u = latest.find(x=>x.username===username);
   if(!u) return;
@@ -2479,6 +2488,7 @@ async function setUserAdmin(username, makeAdmin){
 }
 
 async function setUserRole(username, role){
+  if(username === MASTER_CODE) return;   // master는 항상 편집 가능, 수정 불가
   // sheet-index와 마찬가지로, 쓰기 직전에 최신 목록을 다시 읽어와 그 사이의
   // 다른 변경(새 계정 가입 등)을 덮어쓰지 않게 한다.
   const latest = await loadUsers();
@@ -2489,6 +2499,7 @@ async function setUserRole(username, role){
 }
 
 async function deleteUserAccount(username){
+  if(username === MASTER_CODE) return;   // master 계정은 삭제할 수 없다
   // 다른 관리 함수들과 동일하게, 저장 직전에 최신 목록을 다시 읽어와 그 사이의
   // 다른 변경(새 계정 가입 등)을 덮어쓰지 않게 한다.
   const latest = await loadUsers();
