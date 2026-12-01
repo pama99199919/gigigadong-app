@@ -1032,8 +1032,6 @@ function deviceTypeRank(device){
   return 99;
 }
 
-const APPROVER_CODES = ['ccs']; // 승인자: 최창식 (계정 권한 관리 화면에서는 바꿀 수 없게 고정해둔다)
-
 // 계정 권한(전체 편집/보기전용)을 관리할 수 있는 "관리자 계정".
 // - master(마스터관리자): 항상 관리자. 어느 계정에서도 이 권한을 바꿀 수 없다(고정).
 // - 그 외 계정: master가 "계정 권한 관리" 탭에서 관리자 권한을 지정/해제한다.
@@ -1059,28 +1057,41 @@ function adminCodesNow(){
 
 // [예전 방식] 작업자/확인자/담당자 서명 권한을 코드 안 배열(WORKER_CODES 등)에
 // 아이디를 직접 넣어 하드코딩했었다. 지금은 "계정 권한 관리" 탭에서 계정별로
-// 켜고 끌 수 있는 signRoles(각 계정 객체의 { worker, checker, manager } 필드)로
+// 켜고 끌 수 있는 signRoles(각 계정 객체의 { worker, checker, manager, approver } 필드)로
 // 바뀌었다. 아래 값은 그 필드가 아직 없는(이번 업데이트 이전에 만들어진) 계정에
 // 대해서만 "예전과 동일하게" 취급하기 위한 기본값이다 — 기존 사용자 보호용.
+// 승인자(approver)도 이제 계정별 서명 권한이다. 예전에 승인자로 고정돼 있던 ccs만 기본값이 true.
 const LEGACY_DEFAULT_SIGN_ROLES = {
-  'ajtwh7481': { worker:true, checker:true, manager:false },
-  'psw':       { worker:true, checker:true, manager:false },
-  'khd4323':   { worker:true, checker:true, manager:true },
-  'leel119':   { worker:true, checker:true, manager:true },
-  'ccs':       { worker:true, checker:true, manager:true },
-  'master':    { worker:true, checker:true, manager:true },
+  'ajtwh7481': { worker:true, checker:true, manager:false, approver:false },
+  'psw':       { worker:true, checker:true, manager:false, approver:false },
+  'khd4323':   { worker:true, checker:true, manager:true,  approver:false },
+  'leel119':   { worker:true, checker:true, manager:true,  approver:false },
+  'ccs':       { worker:true, checker:true, manager:true,  approver:true  },
+  'master':    { worker:true, checker:true, manager:true,  approver:false },
 };
 function defaultSignRolesFor(username){
-  return LEGACY_DEFAULT_SIGN_ROLES[username] || { worker:false, checker:false, manager:false };
+  return LEGACY_DEFAULT_SIGN_ROLES[username] || { worker:false, checker:false, manager:false, approver:false };
+}
+// 저장된 signRoles에 approver 항목이 아직 없으면(승인자 설정 기능이 생기기 전에 저장된 계정)
+// 기본값을 따른다. 그래서 ccs는 관리자가 따로 바꾸기 전까지 계속 승인자로 남는다.
+function resolveSignRoles(username, stored){
+  const def = defaultSignRolesFor(username);
+  const base = stored || def;
+  return {
+    worker: !!base.worker,
+    checker: !!base.checker,
+    manager: !!base.manager,
+    approver: (base.approver !== undefined) ? !!base.approver : !!def.approver,
+  };
 }
 
-let currentUserSignRoles = { worker:false, checker:false, manager:false }; // establishSession()에서 채워짐
+let currentUserSignRoles = { worker:false, checker:false, manager:false, approver:false }; // establishSession()에서 채워짐
 
 function canSelectManager(){
   return !!currentUser && !!currentUserSignRoles.manager;
 }
 function canSelectApprover(){
-  return !!currentUser && APPROVER_CODES.includes(currentUser);
+  return !!currentUser && !!currentUserSignRoles.approver;
 }
 function canSelectChecker(){
   return !!currentUser && !!currentUserSignRoles.checker;
@@ -1702,12 +1713,7 @@ async function establishSession(){
   isReadOnly = (currentUserRole === 'viewer');
 
   // signRoles 필드가 아직 없는 계정은 예전 하드코딩 배열과 동일했던 기본값을 쓴다.
-  const signRoles = (found && found.signRoles) ? found.signRoles : defaultSignRolesFor(currentUser);
-  currentUserSignRoles = {
-    worker: !!signRoles.worker,
-    checker: !!signRoles.checker,
-    manager: !!signRoles.manager,
-  };
+  currentUserSignRoles = resolveSignRoles(currentUser, found && found.signRoles);
   return { ok: true };
 }
 
@@ -2252,16 +2258,15 @@ async function renderAccountsPanel(){
     tbody.innerHTML = `<tr><td colspan="5" class="empty-note">등록된 계정이 없습니다.</td></tr>`;
     return;
   }
-  const ROLE_LABELS = { worker:'작업자', checker:'확인자', manager:'담당자' };
+  const ROLE_LABELS = { worker:'작업자', checker:'확인자', manager:'담당자', approver:'승인자' };
   const canGrantAdmin = (currentUser === MASTER_CODE);   // 관리자 지정/해제는 master만 가능
 
   tbody.innerHTML = users.map(u=>{
     const isAdmin = isAdminUser(u.username);
     const isEditor = isAdmin || u.role !== 'viewer';
     const isSelf = u.username === currentUser;
-    const signRoles = u.signRoles || defaultSignRolesFor(u.username);
-    const isApprover = APPROVER_CODES.includes(u.username);
-    const activeChips = ['worker','checker','manager'].filter(k=>signRoles[k]);
+    const signRoles = resolveSignRoles(u.username, u.signRoles);
+    const activeChips = ['worker','checker','manager','approver'].filter(k=>signRoles[k]);
     const chipsHtml = activeChips.length
       ? activeChips.map(k=>`<span class="role-chip">${ROLE_LABELS[k]}</span>`).join('')
       : `<span class="role-chip empty">권한 없음</span>`;
@@ -2285,8 +2290,7 @@ async function renderAccountsPanel(){
               <label class="opt"><input type="checkbox" data-role-checkbox="worker" ${signRoles.worker?'checked':''}> 작업자</label>
               <label class="opt"><input type="checkbox" data-role-checkbox="checker" ${signRoles.checker?'checked':''}> 확인자</label>
               <label class="opt"><input type="checkbox" data-role-checkbox="manager" ${signRoles.manager?'checked':''}> 담당자</label>
-              <div class="sep"></div>
-              <label class="opt disabled"><input type="checkbox" disabled ${isApprover?'checked':''}> 승인자 (ccs 전용·고정)</label>
+              <label class="opt"><input type="checkbox" data-role-checkbox="approver" ${signRoles.approver?'checked':''}> 승인자</label>
               <div class="apply-row"><button type="button" data-role-apply="${escapeHtml(u.username)}">적용</button></div>
             </div>
           </div>
@@ -2392,7 +2396,7 @@ async function renderAccountsPanel(){
       }
     });
   });
-  // 적용 버튼: 체크박스 3개(작업자/확인자/담당자) 상태를 읽어 저장한다.
+  // 적용 버튼: 체크박스 4개(작업자/확인자/담당자/승인자) 상태를 읽어 저장한다.
   tbody.querySelectorAll('[data-role-apply]').forEach(btn=>{
     btn.addEventListener('click', async (e)=>{
       e.stopPropagation();
@@ -2402,6 +2406,7 @@ async function renderAccountsPanel(){
         worker: panel.querySelector('[data-role-checkbox="worker"]').checked,
         checker: panel.querySelector('[data-role-checkbox="checker"]').checked,
         manager: panel.querySelector('[data-role-checkbox="manager"]').checked,
+        approver: panel.querySelector('[data-role-checkbox="approver"]').checked,
       };
       btn.disabled = true;
       await setUserSignRoles(username, roles);
@@ -2443,7 +2448,7 @@ async function setUserSignRoles(username, roles){
   const latest = await loadUsers();
   const u = latest.find(x=>x.username===username);
   if(!u) return;
-  u.signRoles = { worker: !!roles.worker, checker: !!roles.checker, manager: !!roles.manager };
+  u.signRoles = { worker: !!roles.worker, checker: !!roles.checker, manager: !!roles.manager, approver: !!roles.approver };
   await saveUsers(latest);
 }
 
@@ -2903,7 +2908,7 @@ function renderManagerSign(box, s, approverBox){
 }
 
 // 승인자 서명칸: 담당자 서명이 먼저 있어야 하고, 작성된 모든 행에 작업자/확인자
-// 서명이 다 돼 있어야 하며, 로그인 계정이 승인자(APPROVER_CODES)면 "서명" 버튼으로
+// 서명이 다 돼 있어야 하며, 로그인 계정에 승인자 서명 권한(signRoles.approver)이 있으면 "서명" 버튼으로
 // 바로 본인 이름 서명 (선택 없이 로그인 계정 이름 그대로).
 function renderApproverSign(box, s, managerBox){
   renderSignSlot(box, {
@@ -4233,6 +4238,7 @@ async function pcSaveManualDone(){
   return !!r;
 }
 async function pcMarkManualMany(ids){
+  if(!pcCanMarkManual()) return false;
   await pcLoadManualDone();   // 다른 사용자가 먼저 저장한 내용과 합치기 위해 최신본을 다시 읽는다
   const added = [];
   ids.forEach(id=>{
@@ -4253,6 +4259,8 @@ function pcWeekStage(s){ const a = pcActiveMap.get(s.id); return a && a.stage ? 
 
 // 작성완료 되돌리기는 master 계정에게만 보인다 (감사 때 일반 화면에는 노출하지 않기 위함)
 function pcCanUndoManual(){ return currentUser === 'master'; }
+// 이번 주 작업 "작성완료" 체크박스는 담당자 또는 승인자 서명 권한이 있는 계정만 보고 쓸 수 있다.
+function pcCanMarkManual(){ return canSelectManager() || canSelectApprover(); }
 
 function pcUpdateWeekNote(){
   const el = document.getElementById('record-week-note'); if(!el) return;
@@ -4273,7 +4281,7 @@ function pcUpdateWeekNote(){
     ids.push(id); g.set(sk, ids); byProd.set(m.product, g);
     range = a;
   });
-  const box = ids => `<label class="wk-done" title="기록서에 적지 않는 작업(추가 정제/건조 등)이면 체크하세요. 작성완료로 처리되어 목록에서 빠집니다."><input type="checkbox" data-wkdone="${escapeHtml(ids.join(','))}"${isReadOnly ? ' disabled' : ''}> 작성완료</label>`;
+  const box = ids => !pcCanMarkManual() ? '' : `<label class="wk-done" title="기록서에 적지 않는 작업(추가 정제/건조 등)이면 체크하세요. 작성완료로 처리되어 목록에서 빠집니다."><input type="checkbox" data-wkdone="${escapeHtml(ids.join(','))}"${isReadOnly ? ' disabled' : ''}> 작성완료</label>`;
   const items = BASE_PRODUCTS.filter(b => byProd.has(b)).map(b=>{
     const g = byProd.get(b);
     const parts = [...g.keys()].map(st => st
@@ -4505,6 +4513,7 @@ document.getElementById('record-week-note').addEventListener('click', async (ev)
 document.getElementById('record-week-note').addEventListener('change', async (ev)=>{
   const cb = ev.target.closest('[data-wkdone]');
   if(!cb || !cb.checked) return;
+  if(!pcCanMarkManual()){ cb.checked = false; toast('담당자 또는 승인자만 작성완료로 처리할 수 있습니다.', true); return; }
   if(isReadOnly){ cb.checked = false; toast('보기 전용 모드에서는 처리할 수 없습니다.', true); return; }
   const ids = cb.dataset.wkdone.split(',').filter(Boolean);
   const names = ids.map(id=>{
