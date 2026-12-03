@@ -1152,11 +1152,19 @@ function rowFieldSnapshot(r){
 // 저장 시 "수정 사유"를 물어야 하는 변경인지 판단.
 // - 예전에 값이 있었는데(oldV !== '') 다른 값으로 바뀌거나 지워진 경우만 "수정"으로 본다.
 // - 빈 칸이었다가 처음 값을 채워 넣은 경우(oldV === '')는 새로 기록한 것이므로 수정 사유를 묻지 않는다.
+// - 날짜에 종료일을 이어 붙인 경우(예: 2026.12.01 -> 2026.12.01~12.03)는 시작 날짜를 적어두었다가
+//   작업이 끝난 뒤 종료일을 추가하는 정상적인 작성 과정이므로 수정으로 보지 않는다.
+//   (기존에 적힌 내용이 다른 값으로 바뀌거나 지워진 경우만 수정으로 본다)
+// - master(마스터관리자)가 비고란을 고치거나 지우는 것은 수정 사유를 묻지 않고, 비고란에 기록도 남기지 않는다.
 function rowHasReasonWorthyChange(oldSnap, rowObj){
+  const isMaster = (currentUser === MASTER_CODE);
   return ROW_COMPARE_FIELDS.some(f=>{
+    if(f === 'note' && isMaster) return false;
     const oldV = oldSnap[f];
     const newV = String(rowObj[f] || '').trim();
-    return oldV !== '' && oldV !== newV;
+    if(oldV === '' || oldV === newV) return false;
+    if(f === 'date' && newV.startsWith(oldV + '~')) return false;   // 종료일만 추가한 경우
+    return true;
   });
 }
 
