@@ -792,7 +792,7 @@
         <div class="toolbar" style="margin-bottom:10px;">
           <button type="button" class="btn btn-ghost" id="pc-settings-toggle">⚙ 구글 캘린더 연동 설정</button>
           <button type="button" class="btn btn-ghost" id="pc-refresh-btn">🔄 이번 주 새로고침</button>
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;cursor:pointer;"><input type="checkbox" id="pc-only-week"> 이번 주 작업만 보기</label>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;cursor:pointer;"><input type="checkbox" id="pc-only-week"> 이번 주·지난 주 작업만 보기</label>
           <div class="tb-spacer"></div>
         </div>
         <div class="pc-settings" id="pc-settings" style="display:none;">
@@ -2129,8 +2129,9 @@ async function renderRecordList(filter){
       return (b.updatedAt||'').localeCompare(a.updatedAt||'');
     });
 
-  // 이번 주에 작업이 있는 품목의 기록(이번 주가 걸친 연월 것)을 맨 위로 올린다.
-  const wkThis = items.filter(s => pcWeekTag(s)==='이번 주');
+  // 이번 주/지난 주에 작성할 작업이 남은 품목의 기록을 맨 위로 올린다. (지난 주 것을 먼저)
+  const wkThis = items.filter(s => !!pcWeekTag(s))
+    .sort((a,b)=> (pcWeekTag(a)==='지난 주' ? 0 : 1) - (pcWeekTag(b)==='지난 주' ? 0 : 1));
   const onlyWeekBox = document.getElementById('pc-only-week');
   const onlyWeek = !!(onlyWeekBox && onlyWeekBox.checked) && wkThis.length > 0;
   if(onlyWeek){ items = wkThis; }
@@ -4255,19 +4256,24 @@ async function pcDeviceStatus(device, weekStart, weekEnd){
   for(let d = new Date(weekStart); d <= weekEnd; d.setDate(d.getDate()+1)){
     months.set(`${d.getFullYear()}-${d.getMonth()+1}`, [d.getFullYear(), d.getMonth()+1]);
   }
-  let anySheet = false;
+  let anySheet = false, anyHit = false, allFull = true;
   for(const [y, m] of months.values()){
     const meta = pcSheetMeta(y, m, device);
     if(!meta) continue;
     anySheet = true;
     const data = await pcLoadSheet(meta.id);
     const rows = data && Array.isArray(data.rows) ? data.rows : [];
-    const hit = rows.some(r=>{
+    const hitRows = rows.filter(r=>{
       const rg = pcParseRowDate(r && r.date);
       return rg && rg.start <= weekEnd && rg.end >= weekStart;
     });
-    if(hit) return 'ok';
+    if(hitRows.length){
+      anyHit = true;
+      // 날짜만 있고 종료시간/작업자/확인자 서명 등이 덜 채워진 줄이 있으면 아직 작성이 끝난 게 아니다
+      if(!hitRows.every(pcRowFull)) allFull = false;
+    }
   }
+  if(anyHit) return allFull ? 'ok' : 'incomplete';
   return anySheet ? 'no' : 'nosheet';
 }
 
@@ -4283,14 +4289,17 @@ async function pcLoadConfig(){
 
 /* ============================================================
    이번 주 작업 품목 자동 표시 ("저장된 기록" 탭)
-   - 구글 캘린더에서 이번 주(일~토)의 정제/여과/건조 일정을 읽는다.
-   - 그 주에 그 품목 작업이 있고 기록서에 그 주 날짜 행이 아직 없으면(미작성)
-     그 기록을 맨 위로 올린다. 작성하면 목록에서 빠진다. 다음 주는 표시하지 않는다.
+   - 구글 캘린더에서 지난 주와 이번 주(일~토)의 정제/여과/건조 일정을 읽는다.
+     (지난 주까지 보는 이유: 주가 바뀌었다고 작성이 덜 끝난 기록이 목록에서 사라지면 안 되기 때문.
+      지난 주 일정이 미작성이거나 서명 등이 덜 끝났으면 "지난 주"로 표시한다. PC_LOOKBACK_WEEKS로 조정)
+   - 그 품목 작업이 있고 기록서가 아직 완성되지 않았으면(미작성 또는 일부 칸/서명 누락)
+     그 기록을 맨 위로 올린다. 완성하면 목록에서 빠진다. 다음 주는 표시하지 않는다.
    - 캘린더 ID/API 키가 없거나 불러오기에 실패하면 아무것도 하지 않는다.
    - 탭을 열 때마다 작성 여부를 다시 확인한다(일정 읽기는 5분 캐시).
 ============================================================ */
-let pcWeekInfo = null;   // { weeks:[{start,end,products,months}], loadedAt }
-let pcActiveMap = new Map(); // sheetId -> { tag:'이번 주', ws, we }
+const PC_LOOKBACK_WEEKS = 1;   // 이번 주 앞에서 몇 주 전까지 미완성 기록을 찾을지 (1 = 지난 주까지)
+let pcWeekInfo = null;   // { weeks:[{start,end,products,months,...}] (오래된 주 -> 이번 주), loadedAt }
+let pcActiveMap = new Map(); // sheetId -> { tag:'지난 주'|'이번 주', ws, we, stage, key }
 let pcWeekBusy = false;
 
 /* ===== 수동 작성완료 (기록서에는 적지 않는 추가 정제/건조 등) =====
@@ -4346,35 +4355,42 @@ function pcCanMarkManual(){ return canSelectManager() || canSelectApprover(); }
 
 function pcUpdateWeekNote(){
   const el = document.getElementById('record-week-note'); if(!el) return;
-  const wsStr = (pcWeekInfo && pcWeekInfo.weeks[0]) ? pcYmd(pcWeekInfo.weeks[0].start) : '';
+  const ws0 = (pcWeekInfo && pcWeekInfo.weeks[0]) ? pcYmd(pcWeekInfo.weeks[0].start) : '';
   const mans = pcCanUndoManual()
-    ? Object.keys(pcManualDone).filter(k => pcManualDone[k] && pcManualDone[k].ws === wsStr)
+    ? Object.keys(pcManualDone).filter(k => pcManualDone[k] && pcManualDone[k].ws && pcManualDone[k].ws >= ws0)
     : [];
   if(pcActiveMap.size===0 && !mans.length){ el.style.display='none'; return; }
 
-  // 품목 → (일정 문구 → 해당 기록서 id 목록). 같은 품목·같은 일정은 한 항목으로 묶어 체크박스 하나로 처리한다.
-  const byProd = new Map();
-  let range = null;
+  // 지난 주/이번 주 -> 품목 -> (일정 문구 -> 해당 기록서 id 목록).
+  // 같은 주·같은 품목·같은 일정은 한 항목으로 묶어 체크박스 하나로 처리한다.
+  const byTag = new Map();
   pcActiveMap.forEach((a, id)=>{
     const m = sheetIndex.find(x=>x.id===id); if(!m) return;
-    const g = byProd.get(m.product) || new Map();
+    const tg = a.tag || '이번 주';
+    let g = byTag.get(tg);
+    if(!g){ g = { range: a, byProd: new Map() }; byTag.set(tg, g); }
+    const pg = g.byProd.get(m.product) || new Map();
     const sk = a.stage || '';
-    const ids = g.get(sk) || [];
-    ids.push(id); g.set(sk, ids); byProd.set(m.product, g);
-    range = a;
+    const ids = pg.get(sk) || [];
+    ids.push(id); pg.set(sk, ids); g.byProd.set(m.product, pg);
   });
   const box = ids => !pcCanMarkManual() ? '' : `<label class="wk-done" title="기록서에 적지 않는 작업(추가 정제/건조 등)이면 체크하세요. 작성완료로 처리되어 목록에서 빠집니다."><input type="checkbox" data-wkdone="${escapeHtml(ids.join(','))}"${isReadOnly ? ' disabled' : ''}> 작성완료</label>`;
-  const items = BASE_PRODUCTS.filter(b => byProd.has(b)).map(b=>{
-    const g = byProd.get(b);
-    const parts = [...g.keys()].map(st => st
-      ? `<span style="font-weight:500">(${escapeHtml(st)})</span>${box(g.get(st))}`
-      : box(g.get(st)));
-    return `<b>${escapeHtml(b)}</b> ${parts.join(' ')}`;
+  const groups = ['지난 주','이번 주'].filter(t => byTag.has(t)).map(t=>{
+    const g = byTag.get(t);
+    const items = BASE_PRODUCTS.filter(b => g.byProd.has(b)).map(b=>{
+      const pg = g.byProd.get(b);
+      const parts = [...pg.keys()].map(st => st
+        ? `<span style="font-weight:500">(${escapeHtml(st)})</span>${box(pg.get(st))}`
+        : box(pg.get(st)));
+      return `<b>${escapeHtml(b)}</b> ${parts.join(' ')}`;
+    });
+    const head = `${t === '지난 주' ? '⚠ ' : ''}${t}(${pcLabel(g.range.ws)}~${pcLabel(g.range.we)})`;
+    return `${head} ${items.join(' · ')}`;
   });
 
-  let html = items.length
-    ? `📅 작성할 기록 — 이번 주(${pcLabel(range.ws)}~${pcLabel(range.we)}) ${items.join(' · ')}. 작성하면 이 목록에서 빠집니다.`
-    : '📅 이번 주 작성할 기록이 없습니다.';
+  let html = groups.length
+    ? `📅 작성할 기록 — ${groups.join(' / ')}. 작성하면 이 목록에서 빠집니다.`
+    : '📅 작성할 기록이 없습니다.';
   if(mans.length){
     html += `<div style="margin-top:4px;">✔ 체크로 작성완료 처리: ${mans.map(k =>
       `${escapeHtml(pcManualDone[k].label || '')} <a href="#" data-wkundo="${escapeHtml(k)}">되돌리기</a>`).join(' · ')}</div>`;
@@ -4471,13 +4487,14 @@ async function pcEnsureThisWeek(){
     if(!pcWeekInfo || Date.now() - pcWeekInfo.loadedAt >= 5*60*1000){
       const today = pcDateOnly(new Date());
       const ws0 = new Date(today); ws0.setDate(ws0.getDate()-ws0.getDay());
-      const weeks = [0].map(k=>{
+      const ks = []; for(let k = -PC_LOOKBACK_WEEKS; k <= 0; k++) ks.push(k);
+      const weeks = ks.map(k=>{
         const start = new Date(ws0); start.setDate(start.getDate()+7*k);
         const end = new Date(start); end.setDate(end.getDate()+6);
         return { start, end, products:new Set(), months:new Set(), stageEvents:[], lotEvents:[] };
       });
       weeks.forEach(w=>{ for(let d=new Date(w.start); d<=w.end; d.setDate(d.getDate()+1)) w.months.add(`${d.getFullYear()}-${d.getMonth()+1}`); });
-      const endEx = new Date(weeks[0].end); endEx.setDate(endEx.getDate()+1);
+      const endEx = new Date(weeks[weeks.length-1].end); endEx.setDate(endEx.getDate()+1);
       const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(pcConfig.calendarId)}/events`
         + `?key=${encodeURIComponent(pcConfig.apiKey)}&singleEvents=true&orderBy=startTime&maxResults=2500`
         + `&timeMin=${encodeURIComponent(weeks[0].start.toISOString())}&timeMax=${encodeURIComponent(endEx.toISOString())}`;
@@ -4514,50 +4531,65 @@ async function pcEnsureThisWeek(){
     pcSheetCache = new Map(); // 작성 여부는 매번 최신 기록서로 다시 확인
     await pcLoadManualDone(); // 체크박스로 작성완료 처리한 작업 목록
     const next = new Map();
+    const wks = pcWeekInfo.weeks;                       // 오래된 주 -> 이번 주 순서
+    const thisWk = wks[wks.length-1];
+    const tagOf = w => (w === thisWk ? '이번 주' : '지난 주');
+    // 여러 주에 걸친 일정은 같은 객체가 각 주에 들어 있으므로 한 번씩만 모은다
+    const stageAll = [...new Set(wks.flatMap(w => w.stageEvents))];
+    const lotAll = [...new Set(wks.flatMap(w => w.lotEvents))];
+    // 일정이 끝나는 날이 속한 주 (그 주 기준으로 "지난 주/이번 주" 표시)
+    const weekOfEvent = ev => {
+      const last = pcLastDay(ev);
+      for(let k = wks.length-1; k >= 0; k--){ if(last >= wks[k].start) return wks[k]; }
+      return wks[0];
+    };
     for(const sh of sheetIndex){
-      for(let k=0;k<pcWeekInfo.weeks.length;k++){
-        const w = pcWeekInfo.weeks[k];
-
-        // (1) 1차/2차 품목: 완성된 패턴 개수만큼 앞 일정부터 완료로 보고, 다음 일정을 표시
-        if(PC_STAGED_PRODUCTS.indexOf(sh.product) !== -1){
-          const mine = w.stageEvents
-            .filter(e => e.base===sh.product && pcEventTouchesMonth(e, sh.year, sh.month) && pcStageUsesDevice(e, sh.device))
-            .filter(e => !pcManualHas(sh.id, pcEvKey(e)))   // 체크로 작성완료 처리한 일정은 기록서 비교에서 제외
-            .sort((a,b)=> (a.start - b.start) || ((a.stage||0) - (b.stage||0)));
-          if(mine.length){
-            const patterns = mine.map(e => pcStagePattern(sh.product, sh.device, e));
-            let spanEnd = new Date(w.end);
-            mine.forEach(e=>{ const l = pcLastDay(e); if(l > spanEnd) spanEnd = l; });
-            const done = await pcCountStagesDone(sh.device, mine[0].start, spanEnd, patterns);
-            const pend = mine[done];
-            if(pend) next.set(sh.id, { tag: '이번 주', ws: w.start, we: w.end, stage: pcStageText(pend), key: pcEvKey(pend) });
-          }
-          continue;
-        }
-
-        // (2) 로트번호가 있는 일정(O0330/C383, O0731/LHT 등): 로트 첫 줄부터 패턴이 완성돼야 완료
-        const lotEvs = w.lotEvents.filter(e =>
-          e.base===sh.product && pcEventTouchesMonth(e, sh.year, sh.month) && pcStageUsesDevice(e, sh.device)
-          && !pcManualHas(sh.id, pcLotKey(e)));   // 체크로 작성완료 처리한 로트는 제외
-        if(lotEvs.length){
-          const data = await pcLoadSheet(sh.id);
-          const rows = data && Array.isArray(data.rows) ? data.rows : [];
-          const pend = lotEvs
-            .sort((a,b)=> a.start - b.start)
-            .find(e => !pcLotDone(rows, e.lot, pcStagePattern(sh.product, sh.device, e)));
+      // (1) 1차/2차 품목: 완성된 패턴 개수만큼 앞 일정부터 완료로 보고, 다음 일정을 표시
+      if(PC_STAGED_PRODUCTS.indexOf(sh.product) !== -1){
+        const mine = stageAll
+          .filter(e => e.base===sh.product && pcEventTouchesMonth(e, sh.year, sh.month) && pcStageUsesDevice(e, sh.device))
+          .filter(e => !pcManualHas(sh.id, pcEvKey(e)))   // 체크로 작성완료 처리한 일정은 기록서 비교에서 제외
+          .sort((a,b)=> (a.start - b.start) || ((a.stage||0) - (b.stage||0)));
+        if(mine.length){
+          const patterns = mine.map(e => pcStagePattern(sh.product, sh.device, e));
+          let spanEnd = new Date(thisWk.end);
+          mine.forEach(e=>{ const l = pcLastDay(e); if(l > spanEnd) spanEnd = l; });
+          const done = await pcCountStagesDone(sh.device, mine[0].start, spanEnd, patterns);
+          const pend = mine[done];
           if(pend){
-            next.set(sh.id, { tag: '이번 주', ws: w.start, we: w.end, stage: `${pend.lot} ${pend.process || ''}`.trim(), key: pcLotKey(pend) });
+            const pw = weekOfEvent(pend);
+            next.set(sh.id, { tag: tagOf(pw), ws: pw.start, we: pw.end, stage: pcStageText(pend), key: pcEvKey(pend) });
           }
-          continue;
         }
+        continue;
+      }
 
-        // (3) 로트번호도 차수도 없는 일정: 기존 방식(그 주에 날짜 행이 있으면 작성됨)
+      // (2) 로트번호가 있는 일정(O0330/C383, O0731/LHT 등): 로트 첫 줄부터 패턴이 완성돼야 완료
+      const lotEvs = lotAll.filter(e =>
+        e.base===sh.product && pcEventTouchesMonth(e, sh.year, sh.month) && pcStageUsesDevice(e, sh.device)
+        && !pcManualHas(sh.id, pcLotKey(e)));   // 체크로 작성완료 처리한 로트는 제외
+      if(lotEvs.length){
+        const data = await pcLoadSheet(sh.id);
+        const rows = data && Array.isArray(data.rows) ? data.rows : [];
+        const pend = lotEvs
+          .sort((a,b)=> a.start - b.start)
+          .find(e => !pcLotDone(rows, e.lot, pcStagePattern(sh.product, sh.device, e)));
+        if(pend){
+          const pw = weekOfEvent(pend);
+          next.set(sh.id, { tag: tagOf(pw), ws: pw.start, we: pw.end, stage: `${pend.lot} ${pend.process || ''}`.trim(), key: pcLotKey(pend) });
+        }
+        continue;
+      }
+
+      // (3) 로트번호도 차수도 없는 일정: 그 주에 날짜 행이 있고 그 행들이 모두 완성돼야 작성완료
+      //     (지난 주부터 확인하고, 한 기록서에는 가장 오래된 미완성 주 하나만 표시)
+      for(const w of wks){
         if(!w.products.has(sh.product) || !w.months.has(`${sh.year}-${sh.month}`)) continue;
         const wkKey = 'w|' + pcYmd(w.start);
         if(pcManualHas(sh.id, wkKey)) continue;   // 체크로 작성완료 처리됨
         const st = await pcDeviceStatus(sh.device, w.start, w.end);
         if(st === 'ok') continue;
-        next.set(sh.id, { tag: '이번 주', ws: w.start, we: w.end, key: wkKey });
+        next.set(sh.id, { tag: tagOf(w), ws: w.start, we: w.end, key: wkKey });
         break;
       }
     }
