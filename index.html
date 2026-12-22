@@ -1163,7 +1163,15 @@ function rowHasReasonWorthyChange(oldSnap, rowObj){
     const oldV = oldSnap[f];
     const newV = String(rowObj[f] || '').trim();
     if(oldV === '' || oldV === newV) return false;
-    if(f === 'date' && newV.startsWith(oldV + '~')) return false;   // 종료일만 추가한 경우
+    if(f === 'date'){
+      // 날짜: 시작 날짜만 적어둔 상태(예: "2026.12.21" 또는 종료일을 기다리는 "2026.12.21~")에서
+      // 종료일을 붙이는 것(예: "2026.12.21~12.23")은 정상적인 작성 과정이므로 수정으로 보지 않는다.
+      const norm = v => String(v).replace(/\s+/g, '');
+      const o = norm(oldV), n = norm(newV);
+      const oBase = o.replace(/~+$/, '');            // 끝에 붙은 '~' 제거
+      if(n === oBase || n === o) return false;       // 끝의 '~'만 붙였다/뗀 경우
+      if(n.startsWith(oBase + '~')) return false;    // 종료일을 이어 붙인 경우
+    }
     return true;
   });
 }
